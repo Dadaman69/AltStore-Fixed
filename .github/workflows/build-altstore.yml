@@ -1,0 +1,113 @@
+name: Build patched AltStore IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altstore-ipa-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout pinned official fixed commit
+        uses: actions/checkout@v4
+        with:
+          ref: bc46c15220672b0ea437326ce7f6b63b9fbe162c
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Select Xcode and show toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          sw_vers
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Remove duplicate AltSign-Dynamic references
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("AltStore.xcodeproj/project.pbxproj")
+          s = p.read_text()
+          for token in (
+              "BF088D352501A821008082D9 /* AltSign-Dynamic */,",
+              "D52DD35D2AAA89A600A7F2B6 /* AltSign-Dynamic */,",
+          ):
+              s = s.replace(token, "")
+          p.write_text(s)
+          PY
+
+      - name: Build AltStore for iOS
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -workspace AltStore.xcworkspace \
+            -scheme AltStore \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=17.4 build
+
+      - name: Repack libcurl and retry if linker alignment fails
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB="Dependencies/libcurl/libcurl.a"
+          TMP="$(mktemp -d)"
+          lipo -thin arm64 "$LIB" -output "$TMP/arm64.a"
+          mkdir "$TMP/obj"
+          (cd "$TMP/obj" && ar -x ../arm64.a && chmod u+rw ./* && libtool -static -o ../libcurl.a ./*.o)
+          cp "$TMP/libcurl.a" "$LIB"
+          rm -rf "$TMP"
+          xcodebuild -workspace AltStore.xcworkspace \
+            -scheme AltStore \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=17.4 build
+
+      - name: Package IPA and apply ad-hoc signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$PWD/build-ios/Build/Products/Release-iphoneos/AltStore.app"
+          test -d "$APP"
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/Payload"
+          ditto "$APP" "$STAGE/Payload/AltStore.app"
+          cd "$STAGE/Payload/AltStore.app"
+          find . -depth \( -name '*.framework' -o -name '*.dylib' \) -exec codesign -f -s - {} \;
+          for ext in PlugIns/*.appex; do
+            [ -d "$ext" ] || continue
+            codesign -f -s - --entitlements "$GITHUB_WORKSPACE/AltWidget/AltWidgetExtension.entitlements" "$ext"
+          done
+          codesign -f -s - --entitlements "$GITHUB_WORKSPACE/AltStore/AltStore.entitlements" .
+          cd "$STAGE"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/AltStore.ipa" Payload
+          rm -rf "$STAGE"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          ls -lh "$GITHUB_WORKSPACE/AltStore.ipa"
+
+      - name: Upload AltStore IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: AltStore-2.3.5-fixed
+          path: AltStore.ipa
+          if-no-files-found: error
+          retention-days: 7

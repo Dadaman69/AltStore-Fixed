@@ -20,6 +20,7 @@ jobs:
       - name: Checkout the official fixed source commit
         uses: actions/checkout@v4
         with:
+          repository: Dadaman69/AltStore-Fixed
           ref: bc46c15220672b0ea437326ce7f6b63b9fbe162c
           submodules: recursive
           fetch-depth: 1
@@ -117,4 +118,14 @@ jobs:
             --entitlements "$GITHUB_WORKSPACE/AltStore/AltStore.entitlements" \
             "$STAGE/Payload/AltStore.app"
 
-          /usr/bin/zip -qry "$GITHUB_WORKSPACE/AltStore.ipa" -j "$STAGE/Payload/AltStore.app"
+          (cd "$STAGE" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/AltStore.ipa" Payload)
+          /usr/bin/unzip -tq "$GITHUB_WORKSPACE/AltStore.ipa"
+          ls -lh "$GITHUB_WORKSPACE/AltStore.ipa"
+
+      - name: Upload the IPA as a downloadable workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AltStore-2.3.5-fixed
+          path: AltStore.ipa
+          if-no-files-found: error
+          retention-days: 7
